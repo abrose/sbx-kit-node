@@ -94,3 +94,7 @@ The check creates the sandboxes `check-node` and `check-node-empty` from the pro
 image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Run `build.sh` in `sbx-stack-base`
 first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come from it. The check takes about
 3 minutes.
+
+## License
+
+MIT, see `LICENSE`.
