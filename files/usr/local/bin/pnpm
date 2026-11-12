@@ -1,0 +1,6 @@
+#!/bin/sh
+# A mount of sbx-node-modules goes away while the sandbox runs when the Mac deletes and makes that node_modules
+# again, and a new package folder has no mount yet. pnpm would then write Linux modules into the Mac's folder.
+# So each pnpm call puts the mounts back first. /usr/bin/pnpm is the shim of corepack.
+/usr/local/bin/sbx-node-modules >/dev/null 2>&1 || true
+exec /usr/bin/pnpm "$@"

@@ -1,0 +1,96 @@
+# sbx-kit-node
+
+A schema 3 mixin layer of sbx-stack. It adds pnpm to a sandbox on the base image `sbx-stack-base`, and it gives the
+sandbox a `node_modules` of its own, so the sandbox and the Mac do not break each other's installs.
+
+## What it does
+
+- **pnpm through corepack.** An install hook runs `corepack enable pnpm`. Each project gets the pnpm version that
+  the `packageManager` field of its `package.json` names. The kit pins no pnpm version. node, npm and corepack come
+  from the base image.
+- **A separate `node_modules`.** `sbx-node-modules` looks for each `package.json` and `pnpm-workspace.yaml` of the
+  workspace and mounts a folder of the VM disk over the `node_modules` folder beside it. In those folders the
+  sandbox sees only its own Linux modules. The Mac's `node_modules` stay as they are, hidden from the sandbox.
+- **The mounts repair themselves.** The helper runs at each start of the sandbox and before each `pnpm` call: the
+  kit puts a small wrapper at `/usr/local/bin/pnpm`, in front of the shim of corepack.
+- **The pnpm store** lands in `<workspace>/node_modules/.pnpm-store`, inside the mount. pnpm picks this place by
+  itself. The store is on the VM disk and pnpm uses hard links.
+
+## Use it
+
+```yaml
+# sbxenv.yaml of a project
+kits:
+  - docker.io/docker/sbx-kit-claude:latest
+  - git+https://github.com/OWNER/sbx-kit-node.git#ref=<40-hex sha>
+sandboxOptions:
+  template: sbx-stack-base:0.2.0
+  pullPolicy: never
+  skills: "off"
+```
+
+- A git source needs the sbx user setting `kit.allowedSources` to allow it.
+- A local checkout also works: a path relative to the project file, or an absolute path. sbx does not expand `~` in
+  a kit path: `~/workspace/...` fails with "kit path ... does not exist".
+
+Then, in the sandbox:
+
+```bash
+pnpm install
+```
+
+## Args
+
+| Arg | Default | Meaning |
+|---|---|---|
+| `corepackDownloadPrompt` | `0` | `0`: corepack downloads the pinned package manager without a prompt. `1`: corepack asks first. The sandbox gets the value as `COREPACK_ENABLE_DOWNLOAD_PROMPT` |
+
+## Network rules
+
+| Phase | Hosts | Methods and paths |
+|---|---|---|
+| runtime | `registry.npmjs.org` | `GET`, `HEAD` |
+
+## The helper `sbx-node-modules`
+
+```bash
+sbx-node-modules
+```
+
+- It takes no arguments. It works on the workspace that sbx names in `WORKSPACE_DIR`.
+- The startup hook runs it as root, and it then always exits 0, so a workspace that is not a Node project never
+  blocks a sandbox. As `agent`, it calls itself again through `sudo`; this call fails if `sudo` refuses.
+- The scan goes 4 levels deep: a package folder is found up to 3 folders below the workspace. The scan skips
+  `node_modules` and each folder whose name starts with a dot.
+- It keeps the modules in `/var/lib/sbx-node/modules/<hash of the package folder path>/`.
+- It skips a `node_modules` that is a symlink or a file.
+- It writes a line for each new mount and each skip to `/var/log/sbx-node-modules.log`.
+
+## Limits
+
+- **A package that the scan does not find has no mount.** This is a package deeper than 3 folders, or one in a dot
+  folder. `pnpm install` in the sandbox then writes Linux modules into the Mac's `node_modules` of that package.
+- **A mount goes away when the Mac deletes its `node_modules` and makes it again** (`rm -rf node_modules`,
+  `git clean -fdx`) while the sandbox runs. The next `pnpm` call in the sandbox puts the mount back, with the
+  sandbox's modules. A tool that you start without pnpm in that gap, for example `node` direct, sees the Mac's
+  modules. Run `sbx-node-modules` first in that case.
+- A new sandbox starts with empty `node_modules`. Run `pnpm install` once. The modules survive stop and start, and
+  they go away with the sandbox.
+- If a package folder has no `node_modules` on the Mac, the helper makes an empty one as the mount point. The empty
+  folder is visible on the Mac.
+- Build output outside `node_modules` (`dist`, `.astro`, caches) is still shared with the Mac.
+- The kit does not choose the Node version. The sandbox uses the node of the base image.
+- The base image has no `mount` command. The recipe ships a static busybox at `/usr/local/lib/sbx-node/busybox` for
+  the bind mounts.
+
+## Check
+
+```bash
+sbx kit validate .
+bash tests/check.sh
+```
+
+The check creates the sandboxes `check-node` and `check-node-empty` from the project files in `tests/` on the base
+image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Run `build.sh` in `sbx-stack-base`
+first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come from it. The check takes about
+3 minutes.

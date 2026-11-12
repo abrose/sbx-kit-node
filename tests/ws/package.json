@@ -1,0 +1,8 @@
+{
+  "name": "ws-fixture",
+  "private": true,
+  "packageManager": "pnpm@12.16.1",
+  "dependencies": {
+    "is-number": "7.0.0"
+  }
+}

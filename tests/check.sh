@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# The single-quoted check commands expand in the sandbox's shell, not here.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(basename "$repo")
+name=check-${dir#sbx-kit-}
+empty_name=$name-empty
+env_file=$repo/tests/sbxenv.yaml
+empty_env_file=$repo/tests/sbxenv-empty.yaml
+ws=$repo/tests/ws
+helper_log=/var/log/sbx-node-modules.log
+log=$(mktemp)
+fails=0
+
+remove_sandbox() {
+  sbx env rm --force --no-input --name "$1" "$2" >/dev/null 2>&1 || true
+}
+
+cleanup() {
+  remove_sandbox "$name" "$env_file"
+  remove_sandbox "$empty_name" "$empty_env_file"
+  rm -rf "$ws/packages/d" "$ws/packages/e"
+  rm -f "$ws/node_modules/MAC_MARKER" "$ws/packages/a/node_modules/MAC_MARKER"
+  find "$ws" -name node_modules -type d -empty -delete
+  rm -f "$log"
+}
+trap cleanup EXIT
+
+pass() { echo "PASS $1"; }
+
+fail() {
+  echo "FAIL $1"
+  fails=$((fails + 1))
+}
+
+# check <what> <command>: the command runs in the sandbox, in the workspace
+check() {
+  local what=$1
+  shift
+  if sbx exec "$name" sh -c "$*" >>"$log" 2>&1; then
+    pass "$what"
+  else
+    fail "$what"
+  fi
+}
+
+# mac <what> <command...>: the command runs on the Mac
+mac() {
+  local what=$1
+  shift
+  if "$@" >>"$log" 2>&1; then
+    pass "$what"
+  else
+    fail "$what"
+  fi
+}
+
+create() {
+  if ! sbx env create --force --no-input --name "$1" "$2" >"$log" 2>&1; then
+    tail -20 "$log"
+    echo "FAIL create $1"
+    exit 1
+  fi
+}
+
+mkdir -p "$ws/node_modules" "$ws/packages/a/node_modules"
+touch "$ws/node_modules/MAC_MARKER" "$ws/packages/a/node_modules/MAC_MARKER"
+
+create "$name" "$env_file"
+
+check "the sandbox runs on the base image" test -f /usr/local/share/sbx-stack/VERSION
+check "pnpm is the pinned version" '[ "$(pnpm --version)" = 12.16.1 ]'
+check "pnpm is the wrapper over the shim of corepack" \
+  '[ "$(command -v pnpm)" = /usr/local/bin/pnpm ] && test -x /usr/bin/pnpm'
+check "the corepack prompt is off" '[ "$COREPACK_ENABLE_DOWNLOAD_PROMPT" = 0 ]'
+all_mounts='findmnt node_modules && findmnt packages/a/node_modules && findmnt "packages/b c/node_modules"'
+check "each package has its mount" "$all_mounts"
+check "a pnpm-workspace.yaml without package.json has its mount" findmnt sub/node_modules
+check "the sandbox does not see the Mac's modules" \
+  '! test -e node_modules/MAC_MARKER && ! test -e packages/a/node_modules/MAC_MARKER'
+check "pnpm install works" \
+  'pnpm install --frozen-lockfile && test -f node_modules/is-number/package.json && test -e packages/a/node_modules/is-odd'
+check "the pnpm store is inside the mount" \
+  'case "$(pnpm store path)" in "$PWD"/node_modules/.pnpm-store/*) ;; *) exit 1 ;; esac'
+check "pnpm uses hard links" \
+  '[ "$(stat -c %h node_modules/.pnpm/is-number@7.0.0/node_modules/is-number/index.js)" -gt 1 ]'
+mac "the Mac does not see the sandbox's modules" test ! -e "$ws/node_modules/is-number"
+mac "the Mac's modules are untouched" test -f "$ws/node_modules/MAC_MARKER" -a -f "$ws/packages/a/node_modules/MAC_MARKER"
+
+for round in 1 2 3; do
+  sbx stop "$name" >>"$log" 2>&1
+  check "stop and start $round: each mount is back once, the modules are still there" \
+    "$all_mounts"' && [ "$(findmnt -n node_modules | wc -l)" -eq 1 ] && test -f node_modules/is-number/package.json'
+done
+
+rm -rf "$ws/packages/a/node_modules"
+mkdir "$ws/packages/a/node_modules"
+touch "$ws/packages/a/node_modules/MAC_MARKER"
+check "the Mac makes its node_modules again: the next pnpm call puts the mount and the modules back" \
+  'pnpm --version && findmnt packages/a/node_modules && ! test -e packages/a/node_modules/MAC_MARKER && test -e packages/a/node_modules/is-odd'
+check "the helper takes no path argument" '! sbx-node-modules /tmp && ! findmnt /tmp/node_modules'
+
+mkdir -p "$ws/packages/d" "$ws/packages/e"
+echo '{"name":"d","private":true}' >"$ws/packages/d/package.json"
+echo '{"name":"e","private":true}' >"$ws/packages/e/package.json"
+ln -s ../a "$ws/packages/e/node_modules"
+check "the helper runs by hand as agent" sbx-node-modules
+check "a new package gets a mount, the old mounts keep their content" \
+  'findmnt packages/d/node_modules && test -f node_modules/is-number/package.json && [ "$(findmnt -n node_modules | wc -l)" -eq 1 ]'
+check "a symlinked node_modules is skipped and logged" \
+  "! findmnt packages/e/node_modules && grep -q 'skip .*packages/e/node_modules' $helper_log"
+
+# The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP); every other blocked host is a finding.
+blocked=$(sbx policy log "$name" --json --limit 0 |
+  jq -r '[.blocked[]?.host | select(. != "deb.debian.org:80" and . != "dhi.io:80")] | unique | join(" ")')
+if [ -z "$blocked" ]; then
+  pass "the network policy blocks nothing the kit needs"
+else
+  fail "the network policy blocks: $blocked"
+fi
+
+if [ "$fails" -ne 0 ]; then
+  mkdir -p "$repo/scratchpad"
+  cp "$log" "$repo/scratchpad/check.log"
+fi
+
+remove_sandbox "$name" "$env_file"
+mac "the Mac's modules survive the remove" test -f "$ws/node_modules/MAC_MARKER" -a -f "$ws/packages/a/node_modules/MAC_MARKER"
+
+create "$empty_name" "$empty_env_file"
+if sbx exec "$empty_name" grep -q 'no package.json' "$helper_log" >>"$log" 2>&1; then
+  pass "a workspace without package.json starts, the helper logs it"
+else
+  fail "a workspace without package.json starts, the helper logs it"
+fi
+
+[ "$fails" -eq 0 ]

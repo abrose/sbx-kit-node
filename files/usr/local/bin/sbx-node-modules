@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Gives the sandbox a node_modules of its own: bind-mounts a folder of the VM disk over each node_modules of the
+# workspace. The Mac's node_modules stay as they are, hidden under the mounts. Safe to run again at any time.
+# As root it never fails: a sandbox whose workspace is not a Node project must still start.
+set -uo pipefail
+
+if [ "$#" -ne 0 ]; then
+  echo "usage: sbx-node-modules (no arguments; it works on the workspace in WORKSPACE_DIR)" >&2
+  exit 2
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -n env "WORKSPACE_DIR=${WORKSPACE_DIR:-}" "$0"
+fi
+
+state=/var/lib/sbx-node/modules
+log_file=/var/log/sbx-node-modules.log
+busybox=/usr/local/lib/sbx-node/busybox
+agent=1000:1000
+depth=4
+
+log() {
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$log_file"
+}
+
+mount_modules() {
+  local package_dir=$1
+  local target=$package_dir/node_modules
+  local key source
+
+  if [ -L "$target" ] || { [ -e "$target" ] && [ ! -d "$target" ]; }; then
+    log "skip $target: not a folder"
+    return
+  fi
+  if mountpoint -q "$target" 2>/dev/null; then
+    return
+  fi
+
+  key=$(printf '%s' "$package_dir" | sha256sum | cut -c1-16)
+  source=$state/$key
+  if ! mkdir -p "$source" || ! chown "$agent" "$source"; then
+    log "skip $target: cannot make $source"
+    return
+  fi
+  if [ ! -d "$target" ] && ! mkdir "$target"; then
+    log "skip $target: cannot make the mount point"
+    return
+  fi
+  if "$busybox" mount --bind "$source" "$target" 2>>"$log_file"; then
+    log "mount $target from $source"
+  else
+    log "skip $target: the mount failed"
+  fi
+}
+
+main() {
+  local count=0 found ws
+
+  # The canonical path: the name of a state folder comes from it, so one package always gets the same folder.
+  if ! ws=$(realpath -e -- "${WORKSPACE_DIR:-}" 2>/dev/null) || [ ! -d "$ws" ]; then
+    log "no workspace: WORKSPACE_DIR is '${WORKSPACE_DIR:-}'"
+    return
+  fi
+  # A pnpm workspace root can have no package.json, and pnpm still writes its node_modules there.
+  while IFS= read -r -d '' found; do
+    mount_modules "${found%/*}"
+    count=$((count + 1))
+  done < <(find "$ws" -mindepth 1 -maxdepth "$depth" \( -name node_modules -o -name '.*' \) -prune \
+    -o \( -name package.json -o -name pnpm-workspace.yaml \) -type f -print0 2>/dev/null)
+  if [ "$count" -eq 0 ]; then
+    log "no package.json in $ws"
+  fi
+}
+
+main
+exit 0

@@ -1,0 +1,33 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Node
+description: pnpm through corepack for sbx-stack sandboxes, with a node_modules of the sandbox's own
+kind: mixin
+version: "0.1.0"
+
+args:
+  corepackDownloadPrompt:
+    default: "0"
+    enum: ["0", "1"]
+    description: "0: corepack downloads the pinned package manager without a prompt"
+    env: COREPACK_ENABLE_DOWNLOAD_PROMPT
+
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: test -x /usr/bin/pnpm || corepack enable pnpm
+          user: "0"
+          description: pnpm shim of corepack; each project gets the version its packageManager field names
+      startup:
+        - command: /usr/local/bin/sbx-node-modules
+          user: "0"
+          env: [WORKSPACE_DIR]
+          description: A node_modules of the sandbox's own, mounted from the VM disk over each one of the workspace
+
+  - type: com.docker.sandbox/network-policy@2
+    config:
+      runtime:
+        allow:
+          - hosts: [registry.npmjs.org]
+            methods: [GET, HEAD]
