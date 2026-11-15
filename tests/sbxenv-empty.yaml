@@ -4,7 +4,7 @@ kits:
   - docker.io/docker/sbx-kit-claude:latest
   - ..
 sandboxOptions:
-  template: sbx-stack-base:0.2.0           # the base image, loaded by build.sh in sbx-stack-base
+  template: sbx-stack-base:0               # the base image, loaded by build.sh in sbx-stack-base
   pullPolicy: never
   skills: "off"
 workspace: ./ws-empty

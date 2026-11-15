@@ -24,7 +24,7 @@ kits:
   - docker.io/docker/sbx-kit-claude:latest
   - git+https://github.com/OWNER/sbx-kit-node.git#ref=<40-hex sha>
 sandboxOptions:
-  template: sbx-stack-base:0.2.0
+  template: sbx-stack-base:0
   pullPolicy: never
   skills: "off"
 ```
