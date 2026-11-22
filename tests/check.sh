@@ -13,6 +13,8 @@ ws=$repo/tests/ws
 helper_log=/var/log/sbx-node-modules.log
 log=$(mktemp)
 fails=0
+# The policy log of sbx is kept for the sandbox name, over each remove and create: only entries from now on count.
+started=$(date +%FT%T)
 
 remove_sandbox() {
   sbx env rm --force --no-input --name "$1" "$2" >/dev/null 2>&1 || true
@@ -112,9 +114,19 @@ check "a new package gets a mount, the old mounts keep their content" \
 check "a symlinked node_modules is skipped and logged" \
   "! findmnt packages/e/node_modules && grep -q 'skip .*packages/e/node_modules' $helper_log"
 
-# The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP); every other blocked host is a finding.
-blocked=$(sbx policy log "$name" --json --limit 0 |
-  jq -r '[.blocked[]?.host | select(. != "deb.debian.org:80" and . != "dhi.io:80")] | unique | join(" ")')
+# The policy log, entries of this run only. pnpm install asked the npm registry on purpose: its entry proves that the
+# log of this run is not empty. The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP); every other
+# blocked host is a finding.
+policy=$(sbx policy log "$name" --json --limit 0 2>>"$log" || true)
+if jq -e --arg started "$started" \
+  '[.allowed[]? | select(.last_seen >= $started) | .host] | index("registry.npmjs.org:443") != null' \
+  <<<"$policy" >/dev/null 2>&1; then
+  pass "the policy log of this run allowed the npm registry"
+else
+  fail "the policy log of this run allowed the npm registry"
+fi
+blocked=$(jq -r --arg started "$started" '[.blocked[]? | select(.last_seen >= $started) | .host
+  | select(. != "deb.debian.org:80" and . != "dhi.io:80")] | unique | join(" ")' <<<"$policy" 2>>"$log" || true)
 if [ -z "$blocked" ]; then
   pass "the network policy blocks nothing the kit needs"
 else
