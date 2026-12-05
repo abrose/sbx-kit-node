@@ -22,7 +22,7 @@ sandbox a `node_modules` of its own, so the sandbox and the Mac do not break eac
 # sbxenv.yaml of a project
 kits:
   - docker.io/docker/sbx-kit-claude:latest
-  - git+https://github.com/OWNER/sbx-kit-node.git#ref=<40-hex sha>
+  - git+https://github.com/OWNER/sbx-kit-node.git   # newest commit of main; add #ref=<40-hex sha> to keep one
 sandboxOptions:
   template: sbx-stack-base:0
   pullPolicy: never
