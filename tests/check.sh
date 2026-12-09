@@ -115,8 +115,8 @@ check "a symlinked node_modules is skipped and logged" \
   "! findmnt packages/e/node_modules && grep -q 'skip .*packages/e/node_modules' $helper_log"
 
 # The policy log, entries of this run only. pnpm install asked the npm registry on purpose: its entry proves that the
-# log of this run is not empty. The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP); every other
-# blocked host is a finding.
+# log of this run is not empty. The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP, and on sbx
+# v0.55.0 its lookup _http._tcp.gateway.docker.internal); every other blocked host is a finding.
 policy=$(sbx policy log "$name" --json --limit 0 2>>"$log" || true)
 if jq -e --arg started "$started" \
   '[.allowed[]? | select(.last_seen >= $started) | .host] | index("registry.npmjs.org:443") != null' \
@@ -126,7 +126,8 @@ else
   fail "the policy log of this run allowed the npm registry"
 fi
 blocked=$(jq -r --arg started "$started" '[.blocked[]? | select(.last_seen >= $started) | .host
-  | select(. != "deb.debian.org:80" and . != "dhi.io:80")] | unique | join(" ")' <<<"$policy" 2>>"$log" || true)
+  | select(. != "deb.debian.org:80" and . != "dhi.io:80" and . != "_http._tcp.gateway.docker.internal")]
+  | unique | join(" ")' <<<"$policy" 2>>"$log" || true)
 if [ -z "$blocked" ]; then
   pass "the network policy blocks nothing the kit needs"
 else
