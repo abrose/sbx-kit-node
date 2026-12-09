@@ -3,7 +3,7 @@ schemaVersion: "3"
 displayName: Node
 description: pnpm through corepack for sbx-stack sandboxes, with a node_modules of the sandbox's own
 kind: mixin
-version: "0.1.0"
+version: "0.2.0"
 
 args:
   corepackDownloadPrompt:

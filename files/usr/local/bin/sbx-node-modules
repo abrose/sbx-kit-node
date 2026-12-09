@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Gives the sandbox a node_modules of its own: bind-mounts a folder of the VM disk over each node_modules of the
 # workspace. The Mac's node_modules stay as they are, hidden under the mounts. Safe to run again at any time.
+# A workspace on the VM disk (clone mode) holds no Mac folder and gets no mounts: pnpm puts its store at the root of
+# that disk, the workspace root, so the helper adds /.pnpm-store/ to the exclude of the workspace repo.
 # As root it never fails: a sandbox whose workspace is not a Node project must still start.
 set -uo pipefail
 
@@ -21,6 +23,37 @@ depth=4
 
 log() {
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$log_file"
+}
+
+# Any type but a local one of the VM disk counts as shared, and so does a failed lookup.
+is_local() {
+  local type
+  type=$(findmnt -n -o FSTYPE -T "$1" 2>/dev/null) || return 1
+  case $type in
+    ext4 | xfs | btrfs | overlay | tmpfs) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# exclude_store <workspace>: one line /.pnpm-store/ in the exclude of the workspace repo, written as agent. The repo
+# is the sandbox's own clone, so the Mac's repo does not change.
+exclude_store() {
+  local exclude=$1/.git/info/exclude
+  [ -d "$1/.git" ] && [ ! -L "$1/.git" ] || return 0
+  # The agent owns the file: a FIFO or a device there would block the read or the write, and so each start.
+  if [ -e "$exclude" ] && [ ! -f "$exclude" ]; then
+    log "skip the exclude of the store: $exclude is not a plain file"
+    return 0
+  fi
+  if [ -f "$exclude" ] && grep -qxF /.pnpm-store/ "$exclude" 2>/dev/null; then
+    return 0
+  fi
+  if sudo -n -u "#${agent%%:*}" sh -c 'mkdir -p "${1%/*}" && printf "%s\n" /.pnpm-store/ >>"$1"' sh "$exclude" \
+    2>>"$log_file"; then
+    log "exclude /.pnpm-store/ in $exclude"
+  else
+    log "skip the exclude of the store: cannot write $exclude"
+  fi
 }
 
 mount_modules() {
@@ -59,6 +92,11 @@ main() {
   # The canonical path: the name of a state folder comes from it, so one package always gets the same folder.
   if ! ws=$(realpath -e -- "${WORKSPACE_DIR:-}" 2>/dev/null) || [ ! -d "$ws" ]; then
     log "no workspace: WORKSPACE_DIR is '${WORKSPACE_DIR:-}'"
+    return
+  fi
+  if is_local "$ws"; then
+    exclude_store "$ws"
+    log "workspace on the VM disk, no mounts: $ws"
     return
   fi
   # A pnpm workspace root can have no package.json, and pnpm still writes its node_modules there.

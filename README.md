@@ -15,6 +15,12 @@ sandbox a `node_modules` of its own, so the sandbox and the Mac do not break eac
   kit puts a small wrapper at `/usr/local/bin/pnpm`, in front of the shim of corepack.
 - **The pnpm store** lands in `<workspace>/node_modules/.pnpm-store`, inside the mount. pnpm picks this place by
   itself. The store is on the VM disk and pnpm uses hard links.
+- **Clone mode** (`workspace` with `clone: true`, a hub of `sbx-kit-repos` too): the workspace is a clone on a disk
+  of its own in the VM, and the Mac's `node_modules` are not there. So the kit mounts nothing: `node_modules` are
+  plain folders. pnpm puts its store at the root of that disk, `<workspace>/.pnpm-store`, also for a package one or
+  more folders below the root. The helper adds `/.pnpm-store/` to `<workspace>/.git/info/exclude`, so the store
+  does not make the tree dirty (`sbx-task rm` checks it). That exclude is in the sandbox's clone, not in the Mac's
+  repo.
 
 ## Use it
 
@@ -65,6 +71,9 @@ sbx-node-modules
 - It keeps the modules in `/var/lib/sbx-node/modules/<hash of the package folder path>/`.
 - It skips a `node_modules` that is a symlink or a file.
 - It writes a line for each new mount and each skip to `/var/log/sbx-node-modules.log`.
+- On a workspace of the VM disk (ext4, xfs, btrfs, overlay or tmpfs: clone mode) it mounts nothing. It adds
+  `/.pnpm-store/` once to `.git/info/exclude` of the workspace repo, as `agent`, and skips that file when it is not
+  a plain file.
 
 ## Limits
 
@@ -91,9 +100,10 @@ bash tests/check.sh
 ```
 
 The check creates the sandboxes `check-node` and `check-node-empty` from the project files in `tests/` on the base
-image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Run `build.sh` in `sbx-stack-base`
-first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come from it. The check takes about
-3 minutes.
+image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Then it makes a hub in
+`tests/.clone/` (a git repo with a package one folder below its root) and checks clone mode in `check-node-clone`.
+Run `build.sh` in `sbx-stack-base` first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come
+from it. The check takes about 4 minutes.
 
 ## License
 

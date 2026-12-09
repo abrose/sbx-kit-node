@@ -7,9 +7,14 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(basename "$repo")
 name=check-${dir#sbx-kit-}
 empty_name=$name-empty
+clone_name=$name-clone
 env_file=$repo/tests/sbxenv.yaml
 empty_env_file=$repo/tests/sbxenv-empty.yaml
+clone_dir=$repo/tests/.clone
+clone_env_file=$clone_dir/sbxenv.yaml
 ws=$repo/tests/ws
+# the sandbox that check runs its commands in
+target=$name
 helper_log=/var/log/sbx-node-modules.log
 log=$(mktemp)
 fails=0
@@ -23,6 +28,8 @@ remove_sandbox() {
 cleanup() {
   remove_sandbox "$name" "$env_file"
   remove_sandbox "$empty_name" "$empty_env_file"
+  [ ! -f "$clone_env_file" ] || remove_sandbox "$clone_name" "$clone_env_file"
+  rm -rf "$clone_dir"
   rm -rf "$ws/packages/d" "$ws/packages/e"
   rm -f "$ws/node_modules/MAC_MARKER" "$ws/packages/a/node_modules/MAC_MARKER"
   find "$ws" -name node_modules -type d -empty -delete
@@ -41,7 +48,7 @@ fail() {
 check() {
   local what=$1
   shift
-  if sbx exec "$name" sh -c "$*" >>"$log" 2>&1; then
+  if sbx exec "$target" sh -c "$*" >>"$log" 2>&1; then
     pass "$what"
   else
     fail "$what"
@@ -147,6 +154,45 @@ if sbx exec "$empty_name" grep -q 'no package.json' "$helper_log" >>"$log" 2>&1;
   pass "a workspace without package.json starts, the helper logs it"
 else
   fail "a workspace without package.json starts, the helper logs it"
+fi
+
+# Clone mode: the workspace is a clone on its own disk of the VM (F23, F57), so the Mac's node_modules are not there
+# and the kit mounts nothing. pnpm puts its store at the root of that disk, the workspace root: the layout of a hub,
+# with the package one folder below the root. git of the clone must ignore the store.
+rm -rf "$clone_dir"
+mkdir -p "$clone_dir/hub/app"
+git -C "$clone_dir/hub" init -q -b main
+printf '%s\n' '{"name":"app","private":true,"packageManager":"pnpm@12.16.1","dependencies":{"is-number":"7.0.0"}}' \
+  >"$clone_dir/hub/app/package.json"
+printf 'node_modules/\npnpm-lock.yaml\n' >"$clone_dir/hub/.gitignore"
+git -C "$clone_dir/hub" add -A
+git -C "$clone_dir/hub" -c commit.gpgsign=false -c user.name=check -c user.email=check@example.invalid commit -q -m hub
+printf '%s\n' 'schemaVersion: "1"' 'agent: sbx-kit-claude' 'kits:' '  - docker.io/docker/sbx-kit-claude:latest' \
+  "  - \"$repo\"" 'sandboxOptions:' '  template: sbx-stack-base:0' '  pullPolicy: never' '  skills: "off"' \
+  'workspace:' '  path: ./hub' '  clone: true' >"$clone_env_file"
+create "$clone_name" "$clone_env_file"
+target=$clone_name
+check "clone: the workspace is on the VM disk" '! findmnt -n -o FSTYPE -T . | grep -qx virtiofs'
+check "clone: the helper mounts nothing and logs it" "grep -q 'workspace on the VM disk, no mounts' $helper_log"
+check "clone: pnpm install works one folder below the root, with no mount" \
+  'cd app && pnpm install && test -f node_modules/is-number/package.json && ! mountpoint -q node_modules'
+check "clone: the pnpm store is at the workspace root" \
+  'case "$(cd app && pnpm store path)" in "$PWD"/.pnpm-store/*) ;; *) exit 1 ;; esac'
+check "clone: pnpm uses hard links" \
+  '[ "$(stat -c %h app/node_modules/.pnpm/is-number@7.0.0/node_modules/is-number/index.js)" -gt 1 ]'
+check "clone: git ignores the store, the tree is clean" \
+  'git check-ignore -q .pnpm-store/ && [ -z "$(git status --porcelain)" ]'
+sbx stop "$clone_name" >>"$log" 2>&1
+check "clone: after a stop and start the exclude holds the store once" \
+  'pnpm --version >/dev/null && [ "$(grep -cxF /.pnpm-store/ .git/info/exclude)" -eq 1 ]'
+check "clone: the exclude belongs to agent" '[ "$(stat -c %U .git/info/exclude)" = agent ]'
+check "clone: a FIFO as the exclude does not block the helper" \
+  "rm .git/info/exclude && mkfifo .git/info/exclude && timeout 20 sbx-node-modules \
+  && grep -q 'is not a plain file' $helper_log && rm .git/info/exclude"
+
+if [ "$fails" -ne 0 ]; then
+  mkdir -p "$repo/scratchpad"
+  cp "$log" "$repo/scratchpad/check.log"
 fi
 
 [ "$fails" -eq 0 ]
