@@ -1,0 +1,12 @@
+schemaVersion: "1"
+agent: claude
+kits:
+  - docker.io/sbx/claude:latest
+  - source: ..
+    args:
+      nodeVersion: "24.24.0"                # an exact version: Node 24 ships its own corepack
+sandboxOptions:
+  template: sbx-stack-base:1              # the base image, loaded by build.sh in sbx-stack-base
+  pullPolicy: never
+  skills: "off"
+workspace: ./ws-empty

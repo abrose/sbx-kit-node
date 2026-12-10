@@ -10,6 +10,11 @@ empty_name=$name-empty
 clone_name=$name-clone
 env_file=$repo/tests/sbxenv.yaml
 empty_env_file=$repo/tests/sbxenv-empty.yaml
+name24=$name-24
+tpl_name=$name-tpl
+env_file_24=$repo/tests/sbxenv-24.yaml
+env_file_tpl=$repo/tests/from-template.yaml
+template=check-node:tpl
 clone_dir=$repo/tests/.clone
 clone_env_file=$clone_dir/sbxenv.yaml
 ws=$repo/tests/ws
@@ -22,12 +27,17 @@ fails=0
 started=$(date +%FT%T)
 
 remove_sandbox() {
-  sbx env rm --force --no-input --name "$1" "$2" >/dev/null 2>&1 || true
+  local n=$1
+  shift
+  sbx env rm --force --no-input --name "$n" "$@" >/dev/null 2>&1 || true
 }
 
 cleanup() {
   remove_sandbox "$name" "$env_file"
   remove_sandbox "$empty_name" "$empty_env_file"
+  remove_sandbox "$tpl_name" "$env_file_24" "$env_file_tpl"
+  remove_sandbox "$name24" "$env_file_24"
+  sbx template rm --force "$template" >/dev/null 2>&1 || true
   [ ! -f "$clone_env_file" ] || remove_sandbox "$clone_name" "$clone_env_file"
   rm -rf "$clone_dir"
   rm -rf "$ws/packages/d" "$ws/packages/e"
@@ -66,10 +76,13 @@ mac() {
   fi
 }
 
+# create <name> <project file> [more files merged over it]
 create() {
-  if ! sbx env create --force --no-input --name "$1" "$2" >"$log" 2>&1; then
+  local n=$1
+  shift
+  if ! sbx env create --force --no-input --name "$n" "$@" >"$log" 2>&1; then
     tail -20 "$log"
-    echo "FAIL create $1"
+    echo "FAIL create $n"
     exit 1
   fi
 }
@@ -204,9 +217,36 @@ check "clone: a FIFO as the exclude does not block the helper" \
   "rm .git/info/exclude && mkfifo .git/info/exclude && timeout 20 sbx-node-modules \
   && grep -q 'is not a plain file' $helper_log && rm .git/info/exclude"
 
+# An exact old version: Node 24 ships its own corepack, and a native module must build from source with the headers
+# of /usr and no download from nodejs.org (closed at runtime).
+create "$name24" "$env_file_24"
+target=$name24
+check "24: node is v24.24.0" '[ "$(node --version)" = v24.24.0 ]'
+check "24: corepack is the one of Node 24" \
+  '[ "$(readlink -f /usr/bin/corepack)" = /usr/lib/node_modules/corepack/dist/corepack.js ]'
+check "24: a native module builds from source and loads" \
+  'd=$(mktemp -d) && cd "$d" && npm init -y >/dev/null &&
+   npm_config_build_from_source=true npm install bufferutil --foreground-scripts >/tmp/bufferutil.log 2>&1 &&
+   node -e "require(\"bufferutil\")" && echo "$d" >/tmp/bufferutil.dir'
+# The build output proves it: a prebuilt binary lives in prebuilds/, never in build/Release.
+check "24: the module was compiled by node-gyp, not taken prebuilt" \
+  'grep -q "gyp info ok" /tmp/bufferutil.log && test -f "$(cat /tmp/bufferutil.dir)/node_modules/bufferutil/build/Release/bufferutil.node"'
+
+# A sandbox from a template keeps the VM disk and runs every install hook again: the hook must keep Node, no network.
+sbx stop "$name24" >>"$log" 2>&1
+mac "24: the sandbox is saved as a template" sbx template save "$name24" "$template"
+create "$tpl_name" "$env_file_24" "$env_file_tpl"
+target=$tpl_name
+check "template: the log says kept" "grep -q 'sbx-node: kept Node v24.24.0' /var/log/sbx-node-install.log"
+check "template: node is still v24.24.0" '[ "$(node --version)" = v24.24.0 ]'
+remove_sandbox "$tpl_name" "$env_file_24" "$env_file_tpl"
+mac "the template is removed" sbx template rm --force "$template"
+
 if [ "$fails" -ne 0 ]; then
   mkdir -p "$repo/scratchpad"
   cp "$log" "$repo/scratchpad/check.log"
 fi
+
+remove_sandbox "$name24" "$env_file_24"
 
 [ "$fails" -eq 0 ]

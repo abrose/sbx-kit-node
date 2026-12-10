@@ -53,13 +53,40 @@ pnpm install
 
 | Arg | Default | Meaning |
 |---|---|---|
+| `nodeVersion` | `lts` | `lts`: the newest LTS. A major such as `24`: its newest release. An exact version such as `24.24.0`. Other values fail the create |
+| `nodeDir` | `/usr` | Where node-gyp finds the Node headers (`/usr/include/node`), so it downloads none. The sandbox gets the value as `npm_config_nodedir`. Only `/usr` is allowed |
 | `corepackDownloadPrompt` | `0` | `0`: corepack downloads the pinned package manager without a prompt. `1`: corepack asks first. The sandbox gets the value as `COREPACK_ENABLE_DOWNLOAD_PROMPT` |
+
+```yaml
+kits:
+  - docker.io/sbx/claude:latest
+  - source: git+https://github.com/OWNER/sbx-kit-node.git
+    args:
+      nodeVersion: "24"          # or "lts", or "24.24.0"
+```
+
+### Where Node comes from
+
+- The release list is `https://nodejs.org/dist/index.json`, the tarball is
+  `https://nodejs.org/dist/<v>/node-<v>-linux-arm64.tar.xz`, and it is checked against
+  `https://nodejs.org/dist/<v>/SHASUMS256.txt` (sha256) before it is unpacked.
+- Node 24 ships corepack in its tarball. From Node 25 on the tarball has none, so the install hook adds corepack with
+  `npm install -g corepack` (fact F58 in `sbx-kit-builder/docs/facts.md`: the newest LTS has `node`, `npm`, `npx`
+  and no `corepack`).
+- Everything the hook does goes to `/var/log/sbx-node-install.log`. Read it first when a create fails in this hook.
+- A sandbox made from a saved template runs the install hook again. If the version is exactly the one in the marker,
+  the hook ends with no network and logs `sbx-node: kept Node <v>`.
 
 ## Network rules
 
 | Phase | Hosts | Methods and paths |
 |---|---|---|
+| install | `nodejs.org` | `GET`, `HEAD`, `/dist/**` |
+| install | `registry.npmjs.org` | `GET`, `HEAD` (corepack on Node 25 and later) |
 | runtime | `registry.npmjs.org` | `GET`, `HEAD` |
+
+`nodejs.org` is closed at runtime. That is why `nodeDir` points node-gyp to the headers in `/usr/include/node`: a
+native module builds from source with no download.
 
 ## The helper `sbx-node-modules`
 
@@ -106,7 +133,10 @@ The check creates the sandboxes `check-node` and `check-node-empty` from the pro
 image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Then it makes a hub in
 `tests/.clone/` (a git repo with a package one folder below its root) and checks clone mode in `check-node-clone`.
 Run `build.sh` in `sbx-stack-base` first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come
-from it. The check takes about 4 minutes.
+from it. A second sandbox, `check-node-24` (`tests/sbxenv-24.yaml`, `nodeVersion: "24.24.0"`), checks the fixed
+version, builds `bufferutil` from source with node-gyp, and is saved as the template `check-node:tpl`; a sandbox
+from that template (`check-node-tpl`, `tests/from-template.yaml`) proves the "kept" path. The check takes about
+8 minutes.
 
 ## License
 

@@ -1,0 +1,4 @@
+# Merged over sbxenv-24.yaml: a sandbox from the template that tests/check.sh saves.
+sandboxOptions:
+  template: check-node:tpl
+  pullPolicy: never
