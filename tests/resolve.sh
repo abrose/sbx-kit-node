@@ -27,6 +27,9 @@ expect "a major is its newest release" "$(resolve 24)" v24.24.0
 expect "a major with no LTS still resolves" "$(resolve 25)" v25.9.0
 expect "an exact version is itself" "$(resolve 24.23.0)" v24.23.0
 expect "an exact version may be a release that is not LTS" "$(resolve 24.10.0)" v24.10.0
+expect "a major with only prereleases fails: 27" "$(resolve 27 2>&1; echo rc=$?)" "no Node release for 27
+rc=1"
+expect "an exact prerelease-only major cannot be reached: 27.0.0" "$(resolve 27.0.0 2>/dev/null; echo rc=$?)" "rc=1"
 expect "a major with no release fails" "$(resolve 99 2>/dev/null; echo rc=$?)" "rc=1"
 expect "an unknown exact version fails" "$(resolve 24.99.0 2>/dev/null; echo rc=$?)" "rc=1"
 expect "the failure names the spec" "$(resolve 99 2>&1 >/dev/null)" "no Node release for 99"

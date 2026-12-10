@@ -11,15 +11,17 @@ shopt -s extglob
 spec=${1:-}
 
 case $spec in
-  lts) filter='first(.[] | select(.lts != false)) | .version' ;;
+  lts) filter='.lts != false' ;;
   # The dot after the major keeps 24 from matching v240.x. An exact version is compared whole.
-  +([0-9])) filter='first(.[] | select(.version | startswith("v" + $spec + "."))) | .version' ;;
-  +([0-9]).+([0-9]).+([0-9])) filter='first(.[] | select(.version == "v" + $spec)) | .version' ;;
+  +([0-9])) filter='.version | startswith("v" + $spec + ".")' ;;
+  +([0-9]).+([0-9]).+([0-9])) filter='.version == "v" + $spec' ;;
   *) filter= ;;
 esac
 
+# Only stable releases count, never a prerelease such as v27.0.0-alpha.0.3.0.
 if [ -n "$filter" ]; then
-  version=$(jq -r --arg spec "$spec" "$filter // empty")
+  version=$(jq -r --arg spec "$spec" \
+    "first(.[] | select(.version | test(\"^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+\$\")) | select($filter)) | .version // empty")
 fi
 
 if [ -z "${version:-}" ]; then
