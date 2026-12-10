@@ -77,9 +77,21 @@ create() {
 mkdir -p "$ws/node_modules" "$ws/packages/a/node_modules"
 touch "$ws/node_modules/MAC_MARKER" "$ws/packages/a/node_modules/MAC_MARKER"
 
+# The newest LTS, worked out on the Mac with the kit's own resolver.
+newest_lts=$(curl -fsS https://nodejs.org/dist/index.json | "$repo/files/usr/local/lib/sbx-node/node-version" lts)
+
 create "$name" "$env_file"
 
 check "the sandbox runs on the base image" test -f /usr/local/share/sbx-stack/VERSION
+check "node is the newest LTS" "[ \"\$(node --version)\" = \"$newest_lts\" ]"
+check "node, npm, npx, corepack are in /usr/bin" \
+  'for c in node npm npx corepack; do [ "$(command -v $c)" = /usr/bin/$c ] || exit 1; done'
+check "the marker names the installed version" '[ "$(cat /usr/local/lib/sbx-node/installed)" = "$(node --version)" ]'
+check "node-gyp finds the headers with no download" '[ "$npm_config_nodedir" = /usr ] && test -f /usr/include/node/node.h'
+check "the install log has a line of the install" 'grep -q "^sbx-node: " /var/log/sbx-node-install.log'
+# The install rules are closed now, so an exact version that is there must end with no network and say "kept".
+mac "the same exact version is kept with no network" sbx exec -u root "$name" sh -c \
+  'sbx-node-install "$(node --version | cut -c2-)" && grep -q "^sbx-node: kept Node $(node --version)$" /var/log/sbx-node-install.log'
 check "pnpm is the pinned version" '[ "$(pnpm --version)" = 12.16.1 ]'
 check "pnpm is the wrapper over the shim of corepack" \
   '[ "$(command -v pnpm)" = /usr/local/bin/pnpm ] && test -x /usr/bin/pnpm'
@@ -167,8 +179,8 @@ printf '%s\n' '{"name":"app","private":true,"packageManager":"pnpm@12.16.1","dep
 printf 'node_modules/\npnpm-lock.yaml\n' >"$clone_dir/hub/.gitignore"
 git -C "$clone_dir/hub" add -A
 git -C "$clone_dir/hub" -c commit.gpgsign=false -c user.name=check -c user.email=check@example.invalid commit -q -m hub
-printf '%s\n' 'schemaVersion: "1"' 'agent: sbx-kit-claude' 'kits:' '  - docker.io/docker/sbx-kit-claude:latest' \
-  "  - \"$repo\"" 'sandboxOptions:' '  template: sbx-stack-base:0' '  pullPolicy: never' '  skills: "off"' \
+printf '%s\n' 'schemaVersion: "1"' 'agent: claude' 'kits:' '  - docker.io/sbx/claude:latest' \
+  "  - \"$repo\"" 'sandboxOptions:' '  template: sbx-stack-base:1' '  pullPolicy: never' '  skills: "off"' \
   'workspace:' '  path: ./hub' '  clone: true' >"$clone_env_file"
 create "$clone_name" "$clone_env_file"
 target=$clone_name

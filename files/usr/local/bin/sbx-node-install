@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Installs Node from nodejs.org into /usr, with npm, node-gyp headers and corepack. Runs as root, as an install hook.
+# Usage: sbx-node-install <spec>, where <spec> is lts, a major such as 24, or an exact version such as 24.23.0.
+# The marker holds the installed version. A sandbox made from a saved template runs this again: the same version ends
+# at once, a newer one goes over the old one. Every line goes to the log.
+set -euo pipefail
+
+log_file=/var/log/sbx-node-install.log
+marker=/usr/local/lib/sbx-node/installed
+resolver=/usr/local/lib/sbx-node/node-version
+dist=https://nodejs.org/dist
+
+log() { echo "sbx-node: $*"; }
+
+die() {
+  log "$*"
+  exit 1
+}
+
+# Removes an older install. Only the files of Node, npm and corepack: other global packages stay.
+remove_old_install() {
+  rm -f "$marker"
+  rm -rf /usr/lib/node_modules/npm /usr/lib/node_modules/corepack /usr/include/node
+  rm -f /usr/bin/node /usr/bin/npm /usr/bin/npx /usr/bin/corepack
+}
+
+install_node() {
+  local version=$1 arch=$2 tmp=$3
+  local dir=node-$version-linux-$arch
+  local file=$dir.tar.xz expected actual
+
+  log "downloading Node $version ($arch)"
+  curl -fsS -o "$tmp/$file" "$dist/$version/$file"
+  curl -fsS -o "$tmp/SHASUMS256.txt" "$dist/$version/SHASUMS256.txt"
+
+  # The exact file name in the second column, not a substring of a line.
+  expected=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHASUMS256.txt")
+  [ -n "$expected" ] || die "no checksum for $file in SHASUMS256.txt"
+  actual=$(sha256sum "$tmp/$file" | cut -d' ' -f1)
+  [ "$actual" = "$expected" ] || die "checksum of $file is $actual, expected $expected"
+
+  remove_old_install
+  tar -xJf "$tmp/$file" -C /usr --strip-components=1 --anchored \
+    --exclude="$dir/README.md" --exclude="$dir/LICENSE" --exclude="$dir/CHANGELOG.md"
+}
+
+# Node 25 and newer ship no corepack: npm brings it, into /usr and not into the npm prefix of the agent user.
+install_corepack() {
+  [ ! -x /usr/bin/corepack ] || return 0
+  log "installing corepack with npm"
+  (cd / && env HOME=/root npm_config_cache=/root/.npm npm install -g --prefix /usr corepack)
+}
+
+main() {
+  local spec=${1:-} tmp arch version
+  [ -n "$spec" ] || die "usage: sbx-node-install <lts|major|x.y.z>"
+
+  # An exact version that is installed already needs no network.
+  if [[ $spec =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$(cat "$marker" 2>/dev/null || true)" = "v$spec" ]; then
+    log "kept Node v$spec"
+    return 0
+  fi
+
+  case $(uname -m) in
+    aarch64) arch=arm64 ;;
+    x86_64) arch=x64 ;;
+    *) die "no Node build for the machine $(uname -m)" ;;
+  esac
+
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  curl -fsS -o "$tmp/index.json" "$dist/index.json"
+  version=$("$resolver" "$spec" <"$tmp/index.json") || die "cannot resolve the Node version '$spec'"
+
+  if [ "$(cat "$marker" 2>/dev/null || true)" = "$version" ]; then
+    log "kept Node $version"
+    return 0
+  fi
+
+  install_node "$version" "$arch" "$tmp"
+  install_corepack
+  # The marker comes last: it says that the whole install is there.
+  echo "$version" >"$marker"
+  log "installed Node $version"
+}
+
+main "$@" 2>&1 | tee -a "$log_file"

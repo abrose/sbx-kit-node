@@ -5,9 +5,13 @@ sandbox a `node_modules` of its own, so the sandbox and the Mac do not break eac
 
 ## What it does
 
+- **Node from nodejs.org.** An install hook runs `sbx-node-install`: node, npm, npx and the headers go into `/usr`,
+  and corepack comes through npm on Node 25 and newer. The arg `nodeVersion` is `lts` (default), a major such as `24`,
+  or an exact version. The marker `/usr/local/lib/sbx-node/installed` holds the version; the log is
+  `/var/log/sbx-node-install.log`. A sandbox made from a saved template keeps its version, or upgrades when `lts`
+  moved on.
 - **pnpm through corepack.** An install hook runs `corepack enable pnpm`. Each project gets the pnpm version that
-  the `packageManager` field of its `package.json` names. The kit pins no pnpm version. node, npm and corepack come
-  from the base image.
+  the `packageManager` field of its `package.json` names. The kit pins no pnpm version.
 - **A separate `node_modules`.** `sbx-node-modules` looks for each `package.json` and `pnpm-workspace.yaml` of the
   workspace and mounts a folder of the VM disk over the `node_modules` folder beside it. In those folders the
   sandbox sees only its own Linux modules. The Mac's `node_modules` stay as they are, hidden from the sandbox.
@@ -27,10 +31,10 @@ sandbox a `node_modules` of its own, so the sandbox and the Mac do not break eac
 ```yaml
 # sbxenv.yaml of a project
 kits:
-  - docker.io/docker/sbx-kit-claude:latest
+  - docker.io/sbx/claude:latest
   - git+https://github.com/OWNER/sbx-kit-node.git   # newest commit of main; add #ref=<40-hex sha> to keep one
 sandboxOptions:
-  template: sbx-stack-base:0
+  template: sbx-stack-base:1
   pullPolicy: never
   skills: "off"
 ```
@@ -88,7 +92,6 @@ sbx-node-modules
 - If a package folder has no `node_modules` on the Mac, the helper makes an empty one as the mount point. The empty
   folder is visible on the Mac.
 - Build output outside `node_modules` (`dist`, `.astro`, caches) is still shared with the Mac.
-- The kit does not choose the Node version. The sandbox uses the node of the base image.
 - The base image has no `mount` command. The recipe ships a static busybox at `/usr/local/lib/sbx-node/busybox` for
   the bind mounts.
 
