@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Resolves the nodeVersion of a project to one Node release. Reads https://nodejs.org/dist/index.json on stdin (newest
+# release first) and prints the version with its v, for example v26.15.0.
+# <spec> is lts (the newest LTS), a major such as 24 (its newest release), or an exact version such as 24.23.0.
+# Exit 1 with "no Node release for <spec>" when the spec has another form or nothing matches.
+# The jq filters are single-quoted on purpose: $spec is a jq variable, not a shell one.
+# shellcheck disable=SC2016
+set -euo pipefail
+shopt -s extglob
+
+spec=${1:-}
+
+case $spec in
+  lts) filter='first(.[] | select(.lts != false)) | .version' ;;
+  # The dot after the major keeps 24 from matching v240.x. An exact version is compared whole.
+  +([0-9])) filter='first(.[] | select(.version | startswith("v" + $spec + "."))) | .version' ;;
+  +([0-9]).+([0-9]).+([0-9])) filter='first(.[] | select(.version == "v" + $spec)) | .version' ;;
+  *) filter= ;;
+esac
+
+if [ -n "$filter" ]; then
+  version=$(jq -r --arg spec "$spec" "$filter // empty")
+fi
+
+if [ -z "${version:-}" ]; then
+  echo "no Node release for $spec" >&2
+  exit 1
+fi
+echo "$version"
