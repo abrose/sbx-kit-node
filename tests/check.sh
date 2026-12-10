@@ -12,6 +12,7 @@ env_file=$repo/tests/sbxenv.yaml
 empty_env_file=$repo/tests/sbxenv-empty.yaml
 name24=$name-24
 tpl_name=$name-tpl
+up_name=$name-up
 env_file_24=$repo/tests/sbxenv-24.yaml
 env_file_tpl=$repo/tests/from-template.yaml
 template=check-node:tpl
@@ -21,6 +22,7 @@ ws=$repo/tests/ws
 # the sandbox that check runs its commands in
 target=$name
 helper_log=/var/log/sbx-node-modules.log
+install_log=/var/log/sbx-node-install.log
 log=$(mktemp)
 fails=0
 # The policy log of sbx is kept for the sandbox name, over each remove and create: only entries from now on count.
@@ -36,6 +38,7 @@ cleanup() {
   remove_sandbox "$name" "$env_file"
   remove_sandbox "$empty_name" "$empty_env_file"
   remove_sandbox "$tpl_name" "$env_file_24" "$env_file_tpl"
+  remove_sandbox "$up_name" "$empty_env_file" "$env_file_tpl"
   remove_sandbox "$name24" "$env_file_24"
   sbx template rm --force "$template" >/dev/null 2>&1 || true
   [ ! -f "$clone_env_file" ] || remove_sandbox "$clone_name" "$clone_env_file"
@@ -76,6 +79,28 @@ mac() {
   fi
 }
 
+# log_count <sandbox> <text>: how many lines of the install log hold this text
+log_count() {
+  sbx exec "$1" sh -c "grep -cF '$2' $install_log || true" 2>>"$log" | tr -d ' \r\n'
+}
+
+# one_more <what> <sandbox> <text> <count before>: the create added exactly one line with this text to the log
+one_more() {
+  local after
+  after=$(log_count "$2" "$3")
+  if [ "$after" = $(($4 + 1)) ]; then
+    pass "$1"
+  else
+    fail "$1 ($4 before, $after after)"
+  fi
+}
+
+# show_log <sandbox>: the lines of the install log, as evidence in the output of the check
+show_log() {
+  echo "install log of $1:"
+  sbx exec "$1" cat "$install_log" 2>>"$log" | sed 's/^/  /' || true
+}
+
 # create <name> <project file> [more files merged over it]
 create() {
   local n=$1
@@ -107,6 +132,18 @@ check "the install log has a line of the install" 'grep -q "^sbx-node: " /var/lo
 # The install rules are closed now, so an exact version that is there must end with no network and say "kept".
 mac "the same exact version is kept with no network" sbx exec -u root "$name" sh -c \
   'sbx-node-install "$(node --version | cut -c2-)" && grep -q "^sbx-node: kept Node $(node --version)$" /var/log/sbx-node-install.log'
+# lts and a major read index.json, which nodejs.org does not answer now: a whole install that fits the spec stays.
+mac "with nodejs.org closed, lts keeps the whole Node and ends 0" sbx exec -u root "$name" sh -c \
+  'v=$(node --version) && out=$(timeout 300 sbx-node-install lts) &&
+   printf "%s\n" "$out" | grep -qxF "sbx-node: kept Node $v: nodejs.org did not answer" &&
+   [ "$(node --version)" = "$v" ] && [ "$(cat /usr/local/lib/sbx-node/installed)" = "$v" ]'
+mac "with nodejs.org closed, the major of the Node keeps it" sbx exec -u root "$name" sh -c \
+  'v=$(node --version) && out=$(timeout 300 sbx-node-install "$(echo "$v" | cut -d. -f1 | cut -c2-)") &&
+   printf "%s\n" "$out" | grep -qxF "sbx-node: kept Node $v: nodejs.org did not answer" && [ "$(node --version)" = "$v" ]'
+mac "with nodejs.org closed, another major fails and leaves the Node" sbx exec -u root "$name" sh -c \
+  'v=$(node --version) && ! out=$(timeout 300 sbx-node-install 1) &&
+   printf "%s\n" "$out" | grep -qxF "sbx-node: cannot read https://nodejs.org/dist/index.json and no whole Node for '"'1'"' is there" &&
+   [ "$(node --version)" = "$v" ] && [ "$(cat /usr/local/lib/sbx-node/installed)" = "$v" ]'
 check "pnpm is the pinned version" '[ "$(pnpm --version)" = 12.16.1 ]'
 check "pnpm is the wrapper over the shim of corepack" \
   '[ "$(command -v pnpm)" = /usr/local/bin/pnpm ] && test -x /usr/bin/pnpm'
@@ -148,9 +185,12 @@ check "a new package gets a mount, the old mounts keep their content" \
 check "a symlinked node_modules is skipped and logged" \
   "! findmnt packages/e/node_modules && grep -q 'skip .*packages/e/node_modules' $helper_log"
 
+show_log "$name"
+
 # The policy log, entries of this run only. pnpm install asked the npm registry on purpose: its entry proves that the
-# log of this run is not empty. The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP, and on sbx
-# v0.55.0 its lookup _http._tcp.gateway.docker.internal); every other blocked host is a finding.
+# log of this run is not empty. The installer runs above asked nodejs.org on purpose: the proxy must have refused it.
+# The Claude kit's own apt refresh is blocked in every sandbox (plain HTTP, and on sbx v0.55.0 its lookup
+# _http._tcp.gateway.docker.internal); every other blocked host is a finding.
 policy=$(sbx policy log "$name" --json --limit 0 2>>"$log" || true)
 if jq -e --arg started "$started" \
   '[.allowed[]? | select(.last_seen >= $started) | .host] | index("registry.npmjs.org:443") != null' \
@@ -159,8 +199,16 @@ if jq -e --arg started "$started" \
 else
   fail "the policy log of this run allowed the npm registry"
 fi
+if jq -e --arg started "$started" \
+  '[.blocked[]? | select(.last_seen >= $started) | .host] | index("nodejs.org:443") != null' \
+  <<<"$policy" >/dev/null 2>&1; then
+  pass "the policy log of this run refused nodejs.org at runtime"
+else
+  fail "the policy log of this run refused nodejs.org at runtime"
+fi
 blocked=$(jq -r --arg started "$started" '[.blocked[]? | select(.last_seen >= $started) | .host
-  | select(. != "deb.debian.org:80" and . != "dhi.io:80" and . != "_http._tcp.gateway.docker.internal")]
+  | select(. != "deb.debian.org:80" and . != "dhi.io:80" and . != "_http._tcp.gateway.docker.internal"
+    and . != "nodejs.org:443")]
   | unique | join(" ")' <<<"$policy" 2>>"$log" || true)
 if [ -z "$blocked" ]; then
   pass "the network policy blocks nothing the kit needs"
@@ -232,14 +280,43 @@ check "24: a native module builds from source and loads" \
 check "24: the module was compiled by node-gyp, not taken prebuilt" \
   'grep -q "gyp info ok" /tmp/bufferutil.log && test -f "$(cat /tmp/bufferutil.dir)/node_modules/bufferutil/build/Release/bufferutil.node"'
 
-# A sandbox from a template keeps the VM disk and runs every install hook again: the hook must keep Node, no network.
+# A sandbox from a template keeps the VM disk and runs every install hook again. Two creates from the template of the
+# Node 24 sandbox: the same exact version keeps Node with no network, and lts installs the newest LTS over it. The
+# install hosts are open during a create from a template (F59), so the upgrade can download.
+# The template carries the install log, so each log line is counted before the save and after the create.
+# A stray file in each folder that remove_old_install deletes: the upgrade must take it away.
+old_files='/usr/lib/node_modules/npm/sbx-old-file /usr/lib/node_modules/corepack/sbx-old-file /usr/include/node/sbx-old-file'
+mac "24: a stray file in each folder of the old Node (planted)" sbx exec -u root "$name24" sh -c "touch $old_files"
+kept_before=$(log_count "$name24" "sbx-node: kept Node v24.24.0")
+downloads_before=$(log_count "$name24" "sbx-node: downloading Node $newest_lts")
 sbx stop "$name24" >>"$log" 2>&1
+sbx template rm --force "$template" >>"$log" 2>&1 || true
 mac "24: the sandbox is saved as a template" sbx template save "$name24" "$template"
 create "$tpl_name" "$env_file_24" "$env_file_tpl"
 target=$tpl_name
-check "template: the log says kept" "grep -q 'sbx-node: kept Node v24.24.0' /var/log/sbx-node-install.log"
+one_more "template: the create added one kept line" "$tpl_name" "sbx-node: kept Node v24.24.0" "$kept_before"
 check "template: node is still v24.24.0" '[ "$(node --version)" = v24.24.0 ]'
+show_log "$tpl_name"
 remove_sandbox "$tpl_name" "$env_file_24" "$env_file_tpl"
+
+# The upgrade: lts over the older Node 24 of the template.
+create "$up_name" "$empty_env_file" "$env_file_tpl"
+target=$up_name
+mac "upgrade: the newest LTS is not the Node of the template" test "$newest_lts" != v24.24.0
+one_more "upgrade: the create added one download line of $newest_lts" "$up_name" \
+  "sbx-node: downloading Node $newest_lts" "$downloads_before"
+check "upgrade: node is the newest LTS" "[ \"\$(node --version)\" = \"$newest_lts\" ]"
+check "upgrade: the marker names it" "[ \"\$(cat /usr/local/lib/sbx-node/installed)\" = \"$newest_lts\" ]"
+check "upgrade: node, npm, npx, corepack are in /usr/bin" \
+  'for c in node npm npx corepack; do [ "$(command -v $c)" = /usr/bin/$c ] || exit 1; done'
+check "upgrade: npm, corepack and pnpm work" \
+  'npm --version && corepack --version && test -x /usr/bin/pnpm && cd /tmp && pnpm --version'
+check "upgrade: the stray files of the old Node are gone" "for f in $old_files; do ! test -e \$f || exit 1; done"
+check "upgrade: the Node files belong to root" \
+  'for p in /usr/bin/node /usr/lib/node_modules/npm /usr/lib/node_modules/corepack /usr/include/node; do
+     [ "$(stat -c %u "$p")" = 0 ] || exit 1; done'
+show_log "$up_name"
+remove_sandbox "$up_name" "$empty_env_file" "$env_file_tpl"
 mac "the template is removed" sbx template rm --force "$template"
 
 if [ "$fails" -ne 0 ]; then

@@ -2,13 +2,16 @@
 # Installs Node from nodejs.org into /usr, with npm, node-gyp headers and corepack. Runs as root, as an install hook.
 # Usage: sbx-node-install <spec>, where <spec> is lts, a major such as 24, or an exact version such as 24.23.0.
 # The marker holds the installed version. A sandbox made from a saved template runs this again: the same version ends
-# at once, a newer one goes over the old one. Every line goes to the log.
+# at once, a newer one goes over the old one. When nodejs.org does not answer, a whole install that fits the spec
+# stays. Every line goes to the log.
 set -euo pipefail
 
 log_file=/var/log/sbx-node-install.log
 marker=/usr/local/lib/sbx-node/installed
 resolver=/usr/local/lib/sbx-node/node-version
 dist=https://nodejs.org/dist
+# A stalled connection ends as a failed fetch. Each call adds a --max-time for its size.
+fetch=(curl -fsS --connect-timeout 20 --retry 2)
 
 log() { echo "sbx-node: $*"; }
 
@@ -30,8 +33,9 @@ install_node() {
   local file=$dir.tar.xz expected actual
 
   log "downloading Node $version ($arch)"
-  curl -fsS -o "$tmp/$file" "$dist/$version/$file"
-  curl -fsS -o "$tmp/SHASUMS256.txt" "$dist/$version/SHASUMS256.txt"
+  # The tarball is about 30 to 50 MB.
+  "${fetch[@]}" --max-time 300 -o "$tmp/$file" "$dist/$version/$file"
+  "${fetch[@]}" --max-time 60 -o "$tmp/SHASUMS256.txt" "$dist/$version/SHASUMS256.txt"
 
   # The exact file name in the second column, not a substring of a line.
   expected=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHASUMS256.txt")
@@ -52,12 +56,28 @@ install_corepack() {
   (cd / && env HOME=/root npm_config_cache=/root/.npm npm install -g --prefix /usr corepack)
 }
 
+# fits <spec> <version>: the installed version is one that the spec asks for. lts takes any version, a major N only
+# vN.x.y, an exact version only itself.
+fits() {
+  case $1 in
+    lts) return 0 ;;
+    *.*) [ "$2" = "v$1" ] ;;
+    *) [[ $2 == "v$1."* ]] ;;
+  esac
+}
+
 main() {
-  local spec=${1:-} tmp arch version
+  local spec=${1:-} tmp arch version have
   [ -n "$spec" ] || die "usage: sbx-node-install <lts|major|x.y.z>"
 
+  # A whole install has the marker and an executable node: the marker comes last.
+  have=
+  if [ -x /usr/bin/node ]; then
+    have=$(cat "$marker" 2>/dev/null || true)
+  fi
+
   # An exact version that is installed already needs no network.
-  if [[ $spec =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$(cat "$marker" 2>/dev/null || true)" = "v$spec" ]; then
+  if [[ $spec =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$have" = "v$spec" ]; then
     log "kept Node v$spec"
     return 0
   fi
@@ -71,10 +91,17 @@ main() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
 
-  curl -fsS -o "$tmp/index.json" "$dist/index.json"
+  # When nodejs.org does not answer, a whole install that fits the spec stays. A bad list is still a failure.
+  if ! "${fetch[@]}" --max-time 60 -o "$tmp/index.json" "$dist/index.json"; then
+    if [ -z "$have" ] || ! fits "$spec" "$have"; then
+      die "cannot read $dist/index.json and no whole Node for '$spec' is there"
+    fi
+    log "kept Node $have: nodejs.org did not answer"
+    return 0
+  fi
   version=$("$resolver" "$spec" <"$tmp/index.json") || die "cannot resolve the Node version '$spec'"
 
-  if [ "$(cat "$marker" 2>/dev/null || true)" = "$version" ]; then
+  if [ "$have" = "$version" ]; then
     log "kept Node $version"
     return 0
   fi

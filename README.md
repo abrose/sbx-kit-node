@@ -1,7 +1,12 @@
 # sbx-kit-node
 
-A schema 3 mixin layer of sbx-stack. It adds pnpm to a sandbox on the base image `sbx-stack-base`, and it gives the
-sandbox a `node_modules` of its own, so the sandbox and the Mac do not break each other's installs.
+A schema 3 mixin layer of sbx-stack. It adds Node, npm, npx, corepack and pnpm to a sandbox on the base image
+`sbx-stack-base`, and it gives the sandbox a `node_modules` of its own, so the sandbox and the Mac do not break each
+other's installs. The base has no Node since version 1: every project that runs node, npm, npx or a JS tool lists
+this kit.
+
+**From the old base:** on `sbx-stack-base:0` Node 24 came from the base image. With this kit's default `lts`, a
+project gets the newest LTS (Node 26 today) at its next create. Set `nodeVersion: "24"` to keep Node 24.
 
 ## What it does
 
@@ -76,6 +81,12 @@ kits:
 - Everything the hook does goes to `/var/log/sbx-node-install.log`. Read it first when a create fails in this hook.
 - A sandbox made from a saved template runs the install hook again. If the version is exactly the one in the marker,
   the hook ends with no network and logs `sbx-node: kept Node <v>`.
+- `lts` and a major read `index.json` at each create, also at a create from a template, and may upgrade: a newer
+  release of the line goes over the old one. The install rules are open during a create from a template (fact F59).
+- When `nodejs.org` does not answer, a whole install (the marker and an executable `/usr/bin/node`) stays if it fits
+  the arg: `lts` keeps any version, a major `N` keeps only a `vN.` release. The hook logs
+  `sbx-node: kept Node <v>: nodejs.org did not answer` and ends 0. Otherwise the create fails. A list that arrives but
+  names no release for the arg still fails. Each download has a time limit and two retries, so a stalled connection ends as a failed one.
 
 ## Network rules
 
@@ -135,8 +146,10 @@ image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them
 Run `build.sh` in `sbx-stack-base` first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come
 from it. A second sandbox, `check-node-24` (`tests/sbxenv-24.yaml`, `nodeVersion: "24.24.0"`), checks the fixed
 version, builds `bufferutil` from source with node-gyp, and is saved as the template `check-node:tpl`; a sandbox
-from that template (`check-node-tpl`, `tests/from-template.yaml`) proves the "kept" path. The check takes about
-8 minutes.
+from that template (`check-node-tpl`, `tests/from-template.yaml`) proves the "kept" path. A second sandbox from it
+(`check-node-up`, `nodeVersion` `lts`) proves the upgrade: the newest LTS goes over Node 24, and the stray files
+planted in the old Node's folders are gone. In `check-node`, with `nodejs.org` closed, `sbx-node-install` keeps the
+Node for `lts` and its major, and fails for another major. The check takes about 10 minutes.
 
 ## License
 
