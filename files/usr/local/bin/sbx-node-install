@@ -40,7 +40,8 @@ install_node() {
   [ "$actual" = "$expected" ] || die "checksum of $file is $actual, expected $expected"
 
   remove_old_install
-  tar -xJf "$tmp/$file" -C /usr --strip-components=1 --anchored \
+  # The tarball is owned by uid 1001: root owns the files, and the folders of /usr keep their owner and mode.
+  tar -xJf "$tmp/$file" -C /usr --strip-components=1 --no-same-owner --no-overwrite-dir --anchored \
     --exclude="$dir/README.md" --exclude="$dir/LICENSE" --exclude="$dir/CHANGELOG.md"
 }
 

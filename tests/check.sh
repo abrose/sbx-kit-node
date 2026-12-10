@@ -88,6 +88,8 @@ check "node, npm, npx, corepack are in /usr/bin" \
   'for c in node npm npx corepack; do [ "$(command -v $c)" = /usr/bin/$c ] || exit 1; done'
 check "the marker names the installed version" '[ "$(cat /usr/local/lib/sbx-node/installed)" = "$(node --version)" ]'
 check "node-gyp finds the headers with no download" '[ "$npm_config_nodedir" = /usr ] && test -f /usr/include/node/node.h'
+check "the Node files and the folders of /usr belong to root" \
+  'for p in /usr/bin /usr/lib /usr/include /usr/bin/node /usr/lib/node_modules/npm; do [ "$(stat -c %u "$p")" = 0 ] || exit 1; done'
 check "the install log has a line of the install" 'grep -q "^sbx-node: " /var/log/sbx-node-install.log'
 # The install rules are closed now, so an exact version that is there must end with no network and say "kept".
 mac "the same exact version is kept with no network" sbx exec -u root "$name" sh -c \
