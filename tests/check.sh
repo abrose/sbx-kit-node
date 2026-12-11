@@ -101,6 +101,26 @@ show_log() {
   sbx exec "$1" cat "$install_log" 2>>"$log" | sed 's/^/  /' || true
 }
 
+# native_checks <label>: a native module must build from source with the headers of /usr and no download from
+# nodejs.org (closed at runtime). The build output proves it: a prebuilt binary lives in prebuilds/, never in
+# build/Release.
+native_checks() {
+  check "$1: a native module builds from source and loads" \
+    'd=$(mktemp -d) && cd "$d" && npm init -y >/dev/null &&
+     npm_config_build_from_source=true npm install bufferutil --foreground-scripts >/tmp/bufferutil.log 2>&1 &&
+     node -e "require(\"bufferutil\")" && echo "$d" >/tmp/bufferutil.dir'
+  check "$1: the module was compiled by node-gyp, not taken prebuilt" \
+    'grep -q "gyp info ok" /tmp/bufferutil.log && test -f "$(cat /tmp/bufferutil.dir)/node_modules/bufferutil/build/Release/bufferutil.node"'
+}
+
+# shim_check <label>: pnpm, pnpx, yarn and yarnpkg are the shims of the installed corepack, on every Node
+shim_check() {
+  check "$1: pnpm, pnpx, yarn and yarnpkg are shims of corepack" \
+    'for c in pnpm pnpx yarn yarnpkg; do
+       [ "$(readlink -f /usr/bin/$c)" = /usr/lib/node_modules/corepack/dist/$c.js ] || exit 1
+     done'
+}
+
 # create <name> <project file> [more files merged over it]
 create() {
   local n=$1
@@ -148,6 +168,25 @@ check "pnpm is the pinned version" '[ "$(pnpm --version)" = 12.16.1 ]'
 check "pnpm is the wrapper over the shim of corepack" \
   '[ "$(command -v pnpm)" = /usr/local/bin/pnpm ] && test -x /usr/bin/pnpm'
 check "the corepack prompt is off" '[ "$COREPACK_ENABLE_DOWNLOAD_PROMPT" = 0 ]'
+shim_check lts
+check "the Yarn telemetry is off" '[ "$YARN_ENABLE_TELEMETRY" = 0 ]'
+check "npm install sends no audit" '[ "$npm_config_audit" = false ]'
+check "the Yarn config of agent names the proxy" \
+  '[ "$(stat -c %U:%a ~/.yarnrc.yml)" = agent:644 ] && grep -qF "httpsProxy: \"\${HTTPS_PROXY:-}\"" ~/.yarnrc.yml'
+check "yarn 1 works: corepack downloads it, and it installs a package" \
+  'd=$(mktemp -d) && cd "$d" && echo "{\"name\":\"y1\",\"private\":true,\"packageManager\":\"yarn@1.22.22\"}" >package.json &&
+   [ "$(yarn --version)" = 1.22.22 ] && yarn add is-number@7.0.0 && test -f node_modules/is-number/package.json'
+# Yarn 4 ignores the proxy env and takes the proxy from ~/.yarnrc.yml: without it the install is blocked.
+check "yarn 4 works: corepack downloads it, and it installs a package" \
+  'd=$(mktemp -d) && cd "$d" && echo "{\"name\":\"y4\",\"private\":true,\"packageManager\":\"yarn@4.5.3\"}" >package.json &&
+   [ "$(yarn --version)" = 4.5.3 ] && YARN_NODE_LINKER=node-modules yarn add is-number@7.0.0 &&
+   test -f node_modules/is-number/package.json'
+check "pnpx starts" 'cd /tmp && pnpx --version'
+native_checks lts
+# The agent's own global packages go to the npm prefix of the base image, on its PATH, not into /usr.
+check "the agent installs a global package into the npm prefix of the base" \
+  'npm install -g semver@7.6.3 && [ "$(command -v semver)" = "$NPM_CONFIG_PREFIX/bin/semver" ] &&
+   [ "$(semver -r ">=1" 1.2.3)" = 1.2.3 ] && test ! -e /usr/bin/semver'
 all_mounts='findmnt node_modules && findmnt packages/a/node_modules && findmnt "packages/b c/node_modules"'
 check "each package has its mount" "$all_mounts"
 check "a pnpm-workspace.yaml without package.json has its mount" findmnt sub/node_modules
@@ -272,13 +311,8 @@ target=$name24
 check "24: node is v24.24.0" '[ "$(node --version)" = v24.24.0 ]'
 check "24: corepack is the one of Node 24" \
   '[ "$(readlink -f /usr/bin/corepack)" = /usr/lib/node_modules/corepack/dist/corepack.js ]'
-check "24: a native module builds from source and loads" \
-  'd=$(mktemp -d) && cd "$d" && npm init -y >/dev/null &&
-   npm_config_build_from_source=true npm install bufferutil --foreground-scripts >/tmp/bufferutil.log 2>&1 &&
-   node -e "require(\"bufferutil\")" && echo "$d" >/tmp/bufferutil.dir'
-# The build output proves it: a prebuilt binary lives in prebuilds/, never in build/Release.
-check "24: the module was compiled by node-gyp, not taken prebuilt" \
-  'grep -q "gyp info ok" /tmp/bufferutil.log && test -f "$(cat /tmp/bufferutil.dir)/node_modules/bufferutil/build/Release/bufferutil.node"'
+shim_check 24
+native_checks 24
 
 # A sandbox from a template keeps the VM disk and runs every install hook again. Two creates from the template of the
 # Node 24 sandbox: the same exact version keeps Node with no network, and lts installs the newest LTS over it. The
@@ -311,6 +345,7 @@ check "upgrade: node, npm, npx, corepack are in /usr/bin" \
   'for c in node npm npx corepack; do [ "$(command -v $c)" = /usr/bin/$c ] || exit 1; done'
 check "upgrade: npm, corepack and pnpm work" \
   'npm --version && corepack --version && test -x /usr/bin/pnpm && cd /tmp && pnpm --version'
+shim_check upgrade
 check "upgrade: the stray files of the old Node are gone" "for f in $old_files; do ! test -e \$f || exit 1; done"
 check "upgrade: the Node files belong to root" \
   'for p in /usr/bin/node /usr/lib/node_modules/npm /usr/lib/node_modules/corepack /usr/include/node; do

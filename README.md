@@ -1,6 +1,6 @@
 # sbx-kit-node
 
-A schema 3 mixin layer of sbx-stack. It adds Node, npm, npx, corepack and pnpm to a sandbox on the base image
+A schema 3 mixin layer of sbx-stack. It adds Node, npm, npx, corepack, pnpm and yarn to a sandbox on the base image
 `sbx-stack-base`, and it gives the sandbox a `node_modules` of its own, so the sandbox and the Mac do not break each
 other's installs. The base has no Node since version 1: every project that runs node, npm, npx or a JS tool lists
 this kit.
@@ -15,8 +15,14 @@ project gets the newest LTS (Node 26 today) at its next create. Set `nodeVersion
   or an exact version. The marker `/usr/local/lib/sbx-node/installed` holds the version; the log is
   `/var/log/sbx-node-install.log`. A sandbox made from a saved template keeps its version, or upgrades when `lts`
   moved on.
-- **pnpm through corepack.** An install hook runs `corepack enable pnpm`. Each project gets the pnpm version that
-  the `packageManager` field of its `package.json` names. The kit pins no pnpm version.
+- **pnpm and yarn through corepack.** An install hook runs `corepack enable`: `pnpm`, `pnpx`, `yarn` and `yarnpkg`
+  are shims of corepack on every Node. Each project gets the version that the `packageManager` field of its
+  `package.json` names; with no field, corepack takes its own default (Yarn 1). The kit pins no version. The Yarn
+  telemetry is off. Yarn 2 and newer ignore `HTTPS_PROXY` and would connect direct, which the sandbox blocks: the
+  kit ships `/home/agent/.yarnrc.yml`, which sets `httpProxy` and `httpsProxy` from the env. `yarn` has no wrapper like `pnpm` (below): after the Mac makes a `node_modules` again, run
+  `sbx-node-modules` before `yarn`.
+- **The agent's own global packages.** `npm install -g` as `agent` goes to the npm prefix of the base image,
+  `/usr/local/share/npm-global` (`NPM_CONFIG_PREFIX`, its `bin` is on `PATH`), not into `/usr`.
 - **A separate `node_modules`.** `sbx-node-modules` looks for each `package.json` and `pnpm-workspace.yaml` of the
   workspace and mounts a folder of the VM disk over the `node_modules` folder beside it. In those folders the
   sandbox sees only its own Linux modules. The Mac's `node_modules` stay as they are, hidden from the sandbox.
@@ -61,6 +67,8 @@ pnpm install
 | `nodeVersion` | `lts` | `lts`: the newest LTS. A major such as `24`: its newest release. An exact version such as `24.24.0`. Other values fail the create |
 | `nodeDir` | `/usr` | Where node-gyp finds the Node headers (`/usr/include/node`), so it downloads none. The sandbox gets the value as `npm_config_nodedir`. Only `/usr` is allowed |
 | `corepackDownloadPrompt` | `0` | `0`: corepack downloads the pinned package manager without a prompt. `1`: corepack asks first. The sandbox gets the value as `COREPACK_ENABLE_DOWNLOAD_PROMPT` |
+| `yarnTelemetry` | `0` | Yarn 2 and newer send no telemetry: its POST to `telemetry.yarnpkg.com` would be blocked. The sandbox gets the value as `YARN_ENABLE_TELEMETRY`. Only `0` is allowed |
+| `npmAudit` | `false` | `npm install` sends no audit: its POST to `registry.npmjs.org` would be blocked. The sandbox gets the value as `npm_config_audit`. Only `false` is allowed |
 
 ```yaml
 kits:
@@ -95,6 +103,7 @@ kits:
 | install | `nodejs.org` | `GET`, `HEAD`, `/dist/**` |
 | install | `registry.npmjs.org` | `GET`, `HEAD` (corepack on Node 25 and later) |
 | runtime | `registry.npmjs.org` | `GET`, `HEAD` |
+| runtime | `registry.yarnpkg.com`, `repo.yarnpkg.com` | `GET`, `HEAD`: corepack downloads Yarn 1 from the first and Yarn 2+ from the second; Yarn takes its packages from the first, and a Yarn 1 lockfile names it in each `resolved` URL |
 
 `nodejs.org` is closed at runtime. That is why `nodeDir` points node-gyp to the headers in `/usr/include/node`: a
 native module builds from source with no download.
@@ -144,8 +153,9 @@ The check creates the sandboxes `check-node` and `check-node-empty` from the pro
 image `sbx-stack-base`, asserts with `sbx exec` and on the Mac, and removes them. Then it makes a hub in
 `tests/.clone/` (a git repo with a package one folder below its root) and checks clone mode in `check-node-clone`.
 Run `build.sh` in `sbx-stack-base` first, and keep the name `sbx-kit-node` for the checkout: the sandbox names come
-from it. A second sandbox, `check-node-24` (`tests/sbxenv-24.yaml`, `nodeVersion: "24.24.0"`), checks the fixed
-version, builds `bufferutil` from source with node-gyp, and is saved as the template `check-node:tpl`; a sandbox
+from it. In `check-node` the check also runs Yarn 1 and Yarn 4 through corepack, builds `bufferutil` from source with
+node-gyp, and installs a global package as `agent`. A second sandbox, `check-node-24` (`tests/sbxenv-24.yaml`,
+`nodeVersion: "24.24.0"`), checks the fixed version and the same shims, builds `bufferutil` too, and is saved as the template `check-node:tpl`; a sandbox
 from that template (`check-node-tpl`, `tests/from-template.yaml`) proves the "kept" path. A second sandbox from it
 (`check-node-up`, `nodeVersion` `lts`) proves the upgrade: the newest LTS goes over Node 24, and the stray files
 planted in the old Node's folders are gone. In `check-node`, with `nodejs.org` closed, `sbx-node-install` keeps the

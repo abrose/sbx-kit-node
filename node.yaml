@@ -1,9 +1,9 @@
 # syntax=docker/sandbox-kit:3
 schemaVersion: "3"
 displayName: Node
-description: Node, npm and corepack from nodejs.org, and pnpm through corepack, for sbx-stack sandboxes, with a node_modules of the sandbox's own
+description: Node, npm and corepack from nodejs.org, and pnpm and yarn through corepack, for sbx-stack sandboxes, with a node_modules of the sandbox's own
 kind: mixin
-version: "0.3.0"
+version: "0.4.0"
 
 args:
   nodeVersion:
@@ -20,6 +20,16 @@ args:
     enum: ["0", "1"]
     description: "0: corepack downloads the pinned package manager without a prompt"
     env: COREPACK_ENABLE_DOWNLOAD_PROMPT
+  yarnTelemetry:
+    default: "0"
+    enum: ["0"]
+    description: "0: Yarn 2 and newer send no telemetry (a POST to telemetry.yarnpkg.com, which the sandbox blocks)"
+    env: YARN_ENABLE_TELEMETRY
+  npmAudit:
+    default: "false"
+    enum: ["false"]
+    description: "false: npm install sends no audit (a POST to registry.npmjs.org, which the sandbox blocks)"
+    env: npm_config_audit
 
 capabilities:
   - type: com.docker.sandbox/lifecycle@1
@@ -28,9 +38,11 @@ capabilities:
         - command: sbx-node-install '${{ kit.args.nodeVersion }}'
           user: "0"
           description: Node, npm and corepack from nodejs.org; the log is /var/log/sbx-node-install.log
-        - command: test -x /usr/bin/pnpm || corepack enable pnpm
+        - command: >-
+            test -x /usr/bin/pnpm && test -x /usr/bin/pnpx && test -x /usr/bin/yarn && test -x /usr/bin/yarnpkg
+            || corepack enable
           user: "0"
-          description: pnpm shim of corepack; each project gets the version its packageManager field names
+          description: pnpm, pnpx, yarn and yarnpkg shims of corepack on every Node; each project gets the version its packageManager field names
       startup:
         - command: /usr/local/bin/sbx-node-modules
           user: "0"
@@ -49,4 +61,8 @@ capabilities:
       runtime:
         allow:
           - hosts: [registry.npmjs.org]
+            methods: [GET, HEAD]
+          # yarn: corepack downloads Yarn 1 from registry.yarnpkg.com and Yarn 2+ from repo.yarnpkg.com, and Yarn
+          # takes its packages from registry.yarnpkg.com (a Yarn 1 lockfile names it in each resolved URL)
+          - hosts: [registry.yarnpkg.com, repo.yarnpkg.com]
             methods: [GET, HEAD]
